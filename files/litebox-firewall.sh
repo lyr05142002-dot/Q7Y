@@ -132,6 +132,12 @@ load_cn_set() {
 	ipset swap "${SET}_new" "$SET" && ipset destroy "${SET}_new"
 }
 
+# conntrack 匹配与 CONNMARK 目标是否可用（决定用「按连接标记」还是退回「每包查表」）
+conntrack_ok() {
+	grep -qw conntrack /proc/net/ip_tables_matches 2>/dev/null &&
+		grep -qw CONNMARK /proc/net/ip_tables_targets 2>/dev/null
+}
+
 bypass_ready() {
 	command -v ipset >/dev/null 2>&1 || { WHY="没有 ipset"; return 1; }
 	ip -V 2>/dev/null | grep -q iproute2 || { WHY="没有完整版 ip（ip-full）"; return 1; }
@@ -173,7 +179,16 @@ start() {
 	WHY=""
 	if bypass_ready && load_cn_set; then
 		$IPT -t mangle -N LITEBOX_MARK
-		$IPT -t mangle -A LITEBOX_MARK -m set --match-set "$SET" dst -j MARK --set-xmark "$MARK/$MARK"
+		if conntrack_ok; then
+			# 只有连接的首包去查国内 IP 集合，之后靠 conntrack 还原标记。
+			# 原来每个包都要查一次 ipset，大流量下载时这部分 CPU 是白烧的（发热也来自这里）
+			$IPT -t mangle -A LITEBOX_MARK -m conntrack --ctstate NEW -m set --match-set "$SET" dst -j MARK --set-xmark "$MARK/$MARK"
+			$IPT -t mangle -A LITEBOX_MARK -m conntrack --ctstate NEW -j CONNMARK --save-mark --nfmask "$MARK" --ctmask "$MARK"
+			$IPT -t mangle -A LITEBOX_MARK -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask "$MARK" --ctmask "$MARK"
+		else
+			# 内核没有 conntrack/CONNMARK 模块时退回原写法，保证分流照常
+			$IPT -t mangle -A LITEBOX_MARK -m set --match-set "$SET" dst -j MARK --set-xmark "$MARK/$MARK"
+		fi
 		$IPT -t mangle -I PREROUTING -i "$dev" -j LITEBOX_MARK
 		ip rule add fwmark "$MARK/$MARK" lookup main prio "$PRIO"
 		bypass=1

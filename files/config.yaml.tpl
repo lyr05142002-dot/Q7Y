@@ -24,7 +24,6 @@ profile:
 external-controller: 0.0.0.0:__PANEL_PORT__
 secret: '__SECRET__'
 external-ui: ui
-external-ui-url: 'https://github.com/Zephyruso/zashboard/releases/download/v3.29.1/dist-no-fonts.zip'
 
 # GL 官方固件是 OpenWrt 21.02（iptables），不支持 auto-redirect，只用 tun + auto-route
 tun:

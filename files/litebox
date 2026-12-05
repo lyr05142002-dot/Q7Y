@@ -25,6 +25,7 @@ PANEL_PORT=9090 MIXED_PORT=7890 SECRET="" MEM_SOFT_MB=100 MEM_HARD_MB=180 WATCHD
 [ -f "$CONF" ] && . "$CONF"
 
 die() { echo "litebox：$*" >&2; exit 1; }
+warn() { echo "litebox：$*" >&2; logger -t litebox -p daemon.warn "$*" 2>/dev/null; }
 
 usage() {
 	cat <<EOF
@@ -258,7 +259,9 @@ cmd_sub() { # [地址] [--no-wait]
 	fi
 	url=$(clean_url "$1")
 	case "$url" in
-		http://*|https://*) ;;
+		https://*) ;;
+		http://*)
+			warn "订阅地址是明文 http://，订阅令牌会以明文经过网络，建议改用 https:// 开头的链接" ;;
 		*) die "订阅地址要以 http:// 或 https:// 开头。在机场网站找「复制订阅链接 / Clash 订阅」，复制后粘贴。" ;;
 	esac
 	v=$(printf '%s' "$url" | sed -e "s/'/''/g" -e 's/[\\|&]/\\&/g')
@@ -394,7 +397,13 @@ http_code() { # URL [curl 额外参数...]
 
 api() { # 路径
 	command -v curl >/dev/null 2>&1 || return 1
-	curl -s -m 5 --noproxy '*' -H "Authorization: Bearer $SECRET" "http://127.0.0.1:$PANEL_PORT$1" 2>/dev/null
+	# 密钥写进临时文件用 -K 传，避免出现在进程命令行里（ps 可见）。/tmp 是内存，不磨损闪存
+	local hdr=/tmp/litebox-api.hdr
+	if (umask 077; printf 'header = "Authorization: Bearer %s"\n' "${SECRET:-}" > "$hdr") 2>/dev/null; then
+		curl -s -m 5 --noproxy '*' -K "$hdr" "http://127.0.0.1:$PANEL_PORT$1" 2>/dev/null
+	else
+		curl -s -m 5 --noproxy '*' -H "Authorization: Bearer ${SECRET:-}" "http://127.0.0.1:$PANEL_PORT$1" 2>/dev/null
+	fi
 }
 
 # 「🚀 节点选择」分组的 URL 编码
@@ -756,9 +765,9 @@ rule_providers() { # 配置文件
 fetch_to() { # 网址 输出文件 [代理]
 	if command -v curl >/dev/null 2>&1; then
 		if [ -n "${3:-}" ]; then
-			curl -fsSL --connect-timeout 10 -m 90 -x "$3" -o "$2" "$1" < /dev/null 2>/dev/null
+			curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 -m 90 -x "$3" -o "$2" "$1" < /dev/null 2>/dev/null
 		else
-			curl -fsSL --connect-timeout 10 -m 90 --noproxy '*' -o "$2" "$1" < /dev/null 2>/dev/null
+			curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 -m 90 --noproxy '*' -o "$2" "$1" < /dev/null 2>/dev/null
 		fi
 	else
 		[ -z "${3:-}" ] && wget -q -T 60 -O "$2" "$1" < /dev/null 2>/dev/null

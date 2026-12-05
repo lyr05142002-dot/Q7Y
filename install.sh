@@ -13,6 +13,9 @@
 
 set -u
 
+# 配置里含面板密钥和订阅地址（带令牌），新建文件默认只给 root 读
+umask 077
+
 MIHOMO_VER=v1.19.31
 MIHOMO_SHA_arm64=9e0f11afbf38426b8bd88fdc594678f8161c57eccb4e1b77acb12b493904f1d4
 MIHOMO_SHA_armv7=a61115819d9ebd568788b0f1bddfa6c9c03458071abdbda80f79291cac0276e1
@@ -213,7 +216,7 @@ trap 'rm -rf "$TMP"; exit 1' INT TERM
 
 fetch() { # URL 输出文件
 	case "$DL" in
-		curl) curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 60 -o "$2" "$1" ;;
+		curl) curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -o "$2" "$1" ;;
 		wget) wget -q -T 60 -O "$2" "$1" ;;
 	esac
 }
@@ -364,6 +367,7 @@ MEM_HARD_MB=$MEM_HARD_MB
 ACCEL=$ACCEL
 WATCHDOG_MIN=$WATCHDOG_MIN
 EOF
+chmod 600 "$CONF" 2>/dev/null
 
 sed_escape() { printf '%s' "$1" | sed -e "s/'/''/g" -e 's/[\\|&]/\\&/g'; }
 
@@ -430,6 +434,8 @@ if [ -n "$SUB_URL" ]; then
 	sed -i "s|^\(    url: \).*# LITEBOX_SUB\$|\1'$(sed_escape "$SUB_URL")' # LITEBOX_SUB|" "$CONFIG"
 	rm -f "$HOME_DIR/providers/sub.yaml"
 fi
+
+chmod 600 "$CONFIG" 2>/dev/null
 
 info "检查配置 ..."
 "$BIN_DIR/mihomo" -t -d "$HOME_DIR" -f "$CONFIG" > "$TMP/check.log" 2>&1 \

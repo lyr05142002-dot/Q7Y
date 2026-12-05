@@ -11,6 +11,10 @@ DNS_UPSTREAM=127.0.0.1#1053
 SUB_PLACEHOLDER=https://sub.invalid/litebox-placeholder
 FW=/usr/lib/litebox/firewall.sh
 FW_STATE=/tmp/litebox-fw.state
+# 看门狗用：连续启动失败计数 / 最后一次尝试时间 / 崩溃现场日志
+FAIL_CNT=/tmp/litebox-fail.cnt
+FAIL_TS=/tmp/litebox-fail.ts
+CRASH_LOG=$HOME_DIR/last-crash.log
 PANEL_SRC=/usr/lib/litebox/panel.html
 # 按天的流量记录，一行一天：日期 上传字节 下载字节。运行中写 /tmp，每小时存回闪存一次，少磨闪存
 TRAFFIC_DB=$HOME_DIR/traffic.txt
@@ -331,22 +335,42 @@ cmd_luci_status() {
 # 由 cron 每 5 分钟调用：内存超过硬上限就重启内核；并保证「内核在跑」和「DNS 交给内核」两件事一致，
 # 免得内核反复崩溃、procd 放弃拉起后 DNS 还指向它，全家解析不了域名
 cmd_watchdog() {
-	local pid rss
+	local pid rss fails last wait_s
 	pid=$(core_pid)
 	if [ -z "$pid" ]; then
 		# 内核不在了，先撤掉转发规则，免得 TCP 被转到没人监听的端口
 		[ -f "$FW_STATE" ] && [ -x "$FW" ] && "$FW" stop
 		# dnsmasq.bak 还在 = 应该在运行（stop / direct 都会把它删掉）
 		[ -f "$DNS_BAK" ] || return 0
+		# 崩溃现场：把内核最后的日志落到闪存。logd 的缓冲在 /tmp，路由器一重启就没了
+		logread 2>/dev/null | grep -E 'litebox|mihomo' | tail -n 200 > "$CRASH_LOG" 2>/dev/null
+		# 连续失败退避：内核一起来就挂时不要每 5 分钟无限重启，
+		# 每次重启都会清空 fake-ip 对应表，重启风暴反而让局域网更不稳
+		fails=$(cat "$FAIL_CNT" 2>/dev/null)
+		case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
+		if [ "$fails" -gt 0 ]; then
+			last=$(cat "$FAIL_TS" 2>/dev/null)
+			case "$last" in ''|*[!0-9]*) last=0 ;; esac
+			wait_s=$(( fails * fails * 60 ))
+			[ "$wait_s" -gt 1800 ] && wait_s=1800
+			if [ $(( $(date +%s) - last )) -lt "$wait_s" ]; then
+				logger -t litebox "内核连续 ${fails} 次启动失败，退避中（${wait_s} 秒后再试）"
+				return 0
+			fi
+		fi
 		logger -t litebox "内核没有运行，尝试重新启动"
 		"$INIT" start
 		sleep 5
 		if [ -z "$(core_pid)" ]; then
+			echo $(( fails + 1 )) > "$FAIL_CNT"
+			date +%s > "$FAIL_TS"
 			dns_off
-			logger -t litebox "内核起不来，已恢复原来的 DNS，局域网暂时直连。排查：litebox doctor"
+			logger -t litebox "内核起不来（连续 $(( fails + 1 )) 次），已恢复原来的 DNS，局域网暂时直连。排查：litebox doctor"
 		fi
 		return 0
 	fi
+	# 内核在跑，清掉失败计数，下次崩溃重新从 0 开始退避
+	[ -f "$FAIL_CNT" ] && rm -f "$FAIL_CNT" "$FAIL_TS" 2>/dev/null
 	if [ ! -f "$DNS_BAK" ] && "$INIT" enabled; then
 		# 刚执行 stop 时先恢复 DNS、再结束进程，中间这一下不能误判成「内核恢复了」，等几秒再确认
 		sleep 3

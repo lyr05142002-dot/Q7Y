@@ -57,6 +57,42 @@ lan_dev() {
 	echo "${d:-br-lan}"
 }
 
+lan_cidr() {
+	local d c
+	d=$(lan_dev)
+	[ -n "$d" ] || return 1
+	c=$(ip -4 -o addr show dev "$d" 2>/dev/null | awk '{ print $4 }' | head -n 1)
+	[ -n "$c" ] || return 1
+	echo "$c"
+}
+
+# 面板控制 API（zashboard / Clash API）默认只放行本机回环和 LAN 网段，其余来源一律丢弃。
+# 内核把 external-controller 绑在 0.0.0.0，原来访客网络、被入侵的 IoT 设备都能直接连；
+# 面板密钥一旦泄露就是完全控制。需要从 VPN 等其他网段访问时，在 litebox.conf 里设
+# PANEL_LAN_ONLY=0 再 litebox restart。
+panel_guard_add() {
+	local cidr
+	[ "${PANEL_LAN_ONLY:-1}" = 1 ] || return 0
+	[ -n "${PANEL_PORT:-}" ] || return 0
+	command -v iptables >/dev/null 2>&1 || return 0
+	# 拿不到 LAN 网段就不加规则，宁可维持现状，也不要把面板锁死
+	cidr=$(lan_cidr) || return 0
+	$IPT -N LITEBOX_PANEL 2>/dev/null
+	$IPT -F LITEBOX_PANEL 2>/dev/null
+	$IPT -A LITEBOX_PANEL -i lo -j RETURN
+	$IPT -A LITEBOX_PANEL -s "$cidr" -j RETURN
+	$IPT -A LITEBOX_PANEL -j DROP
+	$IPT -I INPUT -p tcp --dport "$PANEL_PORT" -j LITEBOX_PANEL
+}
+
+panel_guard_del() {
+	[ -n "${PANEL_PORT:-}" ] || return 0
+	command -v iptables >/dev/null 2>&1 || return 0
+	while $IPT -D INPUT -p tcp --dport "$PANEL_PORT" -j LITEBOX_PANEL 2>/dev/null; do :; done
+	$IPT -F LITEBOX_PANEL 2>/dev/null
+	$IPT -X LITEBOX_PANEL 2>/dev/null
+}
+
 redir_port() {
 	sed -n 's/^redir-port: *\([0-9][0-9]*\).*/\1/p' "$CONFIG" 2>/dev/null | head -n 1
 }
@@ -76,6 +112,7 @@ drop_chain() { # 表 内置链 自定义链
 }
 
 stop() {
+	panel_guard_del
 	drop_chain nat PREROUTING LITEBOX_NAT
 	drop_chain mangle PREROUTING LITEBOX_MARK
 	while ip rule del fwmark "$MARK/$MARK" lookup main prio "$PRIO" 2>/dev/null; do :; done
@@ -125,6 +162,7 @@ check() {
 start() {
 	local dev port bypass=0 redir=0 i
 	stop
+	panel_guard_add
 	if [ "$ACCEL" = 0 ]; then echo "off" > "$STATE"; return 0; fi
 	if [ -x /sbin/fw4 ] || ! command -v iptables >/dev/null 2>&1; then
 		echo "tun:这个系统用的是 nftables（fw4），加速层只支持 fw3" > "$STATE"
